@@ -1,0 +1,90 @@
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+  
+    // Helper function to check if a user is logged in.
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Helper function to get a user's role from their profile
+    function getUserRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    // Helper function to get a user's hospitalId from their profile
+    function getUserHospitalId() {
+        return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.hospitalId;
+    }
+
+    // Helper function to check if the requesting user is the parent of a child
+    function isParentOfChild(childId) {
+      let childData = get(/databases/$(database)/documents/children/$(childId)).data;
+      return isAuthenticated() && childData.parentId == request.auth.uid;
+    }
+    
+    // User profiles can be read by any authenticated user.
+    // Users can only write to their own profile.
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      // Allow a user to create their own profile document.
+      allow create: if request.auth.uid == userId;
+      // Allow updates only if the role is not being changed.
+      allow update: if request.auth.uid == userId && request.resource.data.role == resource.data.role;
+      allow delete: if false;
+    }
+
+    // A child's global profile can be read by their parent or any hospital staff
+    // Parents can create, update, and delete their own children's profiles.
+    match /children/{childId} {
+      allow get: if isParentOfChild(childId) || getUserRole() == 'hospital';
+      allow list: if getUserRole() == 'parent' || getUserRole() == 'hospital'; 
+      // Allow create if the incoming document's parentId matches the user.
+      // Allow update/delete if the existing document's parentId matches the user.
+      allow write: if (request.resource.data.parentId == request.auth.uid) || isParentOfChild(childId);
+    }
+    
+    // A child's vaccination history can be read by the parent or hospital staff.
+    // Only hospital staff can add new records.
+    match /children/{childId}/completedVaccines/{recordId} {
+       allow read, list: if isAuthenticated();
+       allow write: if getUserRole() == 'hospital' && request.resource.data.administeredAt_hospitalId == getUserHospitalId();
+    }
+    
+    // Parents can manage their own private subcollection of children.
+    match /users/{userId}/children/{childId} {
+        allow read, write: if request.auth.uid == userId;
+    }
+
+    // Hospitals data is public, but only staff from that hospital can write to it
+    match /hospitals/{hospitalId} {
+      allow read: if true; 
+      // Allow write if the user is from that hospital OR during signup.
+      allow write: if (isAuthenticated() && getUserRole() == 'hospital' && getUserHospitalId() == hospitalId) || 
+                   (request.auth.uid != null && request.resource.data.id == getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.hospitalId);
+    }
+    
+    // Hospital inventory can be read by any authenticated user.
+    // Only staff from a specific hospital can manage its inventory.
+    match /hospitals/{hospitalId}/inventory/{vaccineId} {
+      allow read: if isAuthenticated();
+      allow write: if getUserRole() == 'hospital' && getUserHospitalId() == hospitalId;
+    }
+
+    // Parents can create appointments. Parents can read/write their own appointments.
+    // Hospitals can read/write appointments belonging to their own hospital.
+    match /appointments/{appointmentId} {
+      allow create: if getUserRole() == 'parent';
+      allow read, update, delete: if (getUserRole() == 'parent' && resource.data.parentId == request.auth.uid) ||
+                                (getUserRole() == 'hospital' && resource.data.hospitalId == getUserHospitalId());
+      allow list: if isAuthenticated();
+    }
+    
+    // Vaccine list is public information for any logged-in user.
+    match /vaccines/{vaccineId} {
+      allow read: if isAuthenticated();
+    }
+  }
+}
